@@ -1,0 +1,10 @@
+{
+  "_comment": "Every test the unit run may skip, with why (trustscope#186). scripts/skip-guard.mjs fails CI on a skip not listed here, and on an entry that no longer skips anything.",
+  "entries": [
+    {
+      "file": "lib/store/store.test.ts",
+      "suite": "NeonReportStore — ReportStore contract (live DB)",
+      "reason": "Needs NEON_TEST_DATABASE_URL, a throwaway Neon test branch; the suite TRUNCATEs reports and must never run against production. CI sets no such variable."
+    }
+  ]
+}
