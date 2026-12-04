@@ -33,5 +33,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run unit tests
-        run: npm test
+      # test:ci = the Vitest run plus the skip guard (trustscope#186): a skipped test
+      # not on config/skip-allowlist.json, or an entry that skips nothing, fails here.
+      - name: Run unit tests and the skip guard
+        run: npm run test:ci

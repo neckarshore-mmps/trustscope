@@ -13,6 +13,7 @@
     "guard:whitespace": "node scripts/jsx-whitespace-guard.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:ci": "vitest run --reporter=default --reporter=json --outputFile=vitest-results.json && node scripts/skip-guard.mjs vitest-results.json",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "db:migrate": "node scripts/db-migrate.mjs"
