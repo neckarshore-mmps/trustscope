@@ -58,8 +58,23 @@ jobs:
       - name: Install Playwright browser (chromium)
         run: npx playwright install --with-deps chromium
 
+      # The gated run also writes Playwright's JSON report, which generate-stats counts
+      # (test-stats-action v2, family playwright-json: expected + flaky, red from the report
+      # itself). A CLI --reporter REPLACES the config's reporters, so list (the config's)
+      # stays beside json.
       - name: Run Playwright e2e
-        run: npm run test:e2e
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: playwright-results.json
+        run: npm run test:e2e -- --reporter=list,json
+
+      - name: Upload Playwright JSON report (for generate-stats)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-json
+          path: playwright-results.json
+          if-no-files-found: error
+          retention-days: 14
 
   # Estate stats.json producer (test-scope facet, backlog #394), SPLIT across two jobs for
   # least-privilege (T-TS-STATS-EMIT-SCOPED-AUTH / #91, CodeRabbit Major on #90):
@@ -87,7 +102,7 @@ jobs:
   #
   # Counts come from each runner's OWN reporter (never grep):
   #   unit → vitest --reporter=json .numPassedTests (this job re-runs the cheap suite)
-  #   e2e  → playwright --list "Total: N tests" (enumeration of the suite the e2e job GATES)
+  #   e2e  → the e2e job's own Playwright JSON report, expected + flaky (test-stats-action v2)
   # Both are executed AND CI-gated AND DISJOINT (vitest = lib/app/config, playwright = e2e/),
   # so both sum into tests.total. The nightly e2e-scorecard-contract is NOT push/PR-gated (needs
   # secrets, self-skips) → deliberately NOT counted. `red` = (unit failed OR e2e failed).
@@ -124,12 +139,40 @@ jobs:
         continue-on-error: true
         run: npx vitest run --reporter=json --outputFile=/tmp/vitest.out
 
-      # Enumerate the e2e suite for its count. `--list` collects only (no server, no browser,
-      # no globalSetup) — it prints the authoritative "Total: N tests in M files" the action
-      # parses. The e2e EXECUTION result comes from needs.e2e.result (the gate job above), so
-      # this enumeration never has to re-run the full browser suite.
-      - name: Capture e2e reporter (playwright --list)
-        run: npx playwright test --list > /tmp/e2e-list.out 2>&1 || true
+      # The e2e count comes from the gated run's own JSON report (test-stats-action v2,
+      # planning #4209, AD-66 point 5): tests that passed (expected + flaky), not the tests
+      # that exist. Until 2026-12-06 this step ran `playwright test --list`, which counts
+      # declared tests and cannot see a red run; v2 accepts that family in `declared:` only.
+      # Same shape as neckarshore-websites/neckarshore-website#422.
+      #
+      # A red run must still emit. The listing needed no browser, so a job that died before
+      # Playwright started still published red:true; the JSON report does not exist in that
+      # case. The next step therefore stands in for it, on red runs only: zero passes and one
+      # entry in errors[], which the playwright-json family turns into red:true. A green e2e
+      # job without a report is a fault and stops the emit.
+      - name: Download the e2e JSON report
+        id: e2e-report
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: playwright-json
+          path: /tmp/e2e
+
+      - name: Stand in for a missing e2e report (red runs only)
+        if: steps.e2e-report.outcome != 'success'
+        env:
+          E2E_RESULT: ${{ needs.e2e.result }}
+        run: |
+          set -euo pipefail
+          if [ "$E2E_RESULT" = "success" ]; then
+            echo "::error::the e2e job is green but left no JSON report; refusing to emit"
+            exit 1
+          fi
+          mkdir -p /tmp/e2e
+          jq -n --arg r "$E2E_RESULT" '{stats: {expected: 0, skipped: 0, unexpected: 0, flaky: 0},
+            errors: [{message: ("the e2e job (" + $r + ") left no JSON report")}]}' \
+            > /tmp/e2e/playwright-results.json
+          echo "::warning::no e2e report; emitting red:true with 0 e2e passes"
 
       # Combine the two gated suites into one honest test_result: green only if BOTH passed.
       # Values are job outcomes (success/failure/…), never untrusted event text — no injection.
@@ -151,13 +194,12 @@ jobs:
           fi
 
       # Pinned to the full commit SHA of test-stats-action (third-party actions are SHA-pinned,
-      # never tag-floated). 54ae407 is the PIR-passed pin (fixes the 7a53ad0d manifest-load bug
-      # that broke producer #1's first real emit). Supports declared/red/red_detail + vitest &
-      # playwright runners. declared is left empty: no executed-but-ungated suite is counted.
+      # never tag-floated). Bumped eff3ddb -> 186e9d8 (v2.0.0) on 2026-12-06 for playwright-json.
+      # declared is left empty: no executed-but-ungated suite is counted.
       # Runs under contents:read — even if this third-party action pulls github.token via its own
       # manifest default, the token is read-scoped and cannot push (the whole point of the split).
       - name: Emit stats.json
-        uses: neckarshore-ai/test-stats-action@eff3ddbc9e7d9b68db38f451d0395681ff8df592
+        uses: neckarshore-ai/test-stats-action@186e9d8bfda8383890a7b553f1412f88fb5b6d7e # v2.0.0
         with:
           repo: ${{ github.repository }}
           out: stats.json
@@ -166,7 +208,7 @@ jobs:
           red_detail: ${{ steps.result.outputs.detail }}
           runners: |
             unit:vitest:/tmp/vitest.out
-            e2e:playwright:/tmp/e2e-list.out
+            e2e:playwright-json:/tmp/e2e/playwright-results.json
 
       # Structural contract gate — invariants that hold on BOTH green and red runs. Deliberately
       # does NOT assert a golden total (a red run legitimately undercounts and must still emit
@@ -181,6 +223,7 @@ jobs:
             and (.tests.byType | has("unit") and has("e2e"))
             and (.tests.declared == {})
             and (.red | type == "boolean")
+            and (.tests.counting == "passed")
           ' stats.json > /dev/null \
             || { echo "::error::stats.json failed contract validation"; cat stats.json; exit 1; }
           echo "stats.json is contract-valid:"; cat stats.json
