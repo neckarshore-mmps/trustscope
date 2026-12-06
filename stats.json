@@ -1,10 +1,11 @@
 {
   "repo": "neckarshore-mmps/trustscope",
-  "audited_sha": "095a9449c4dfd79950a94d54156fefbcb2925511",
+  "audited_sha": "963add81ef8df48a1a49c35246ee0d67c00f2f4a",
   "red": false,
   "red_detail": null,
   "tests": {
     "total": 354,
+    "counting": "passed",
     "byType": {
       "unit": 279,
       "e2e": 75
@@ -12,5 +13,5 @@
     "declared": {},
     "lenses": {}
   },
-  "updatedAt": "2026-12-04T18:39:33Z"
+  "updatedAt": "2026-12-06T19:11:26Z"
 }
