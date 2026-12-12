@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { SKIPPED_FILES_MESSAGES } from "@/lib/adapters/scorecard-adapter";
 import * as fetcher from "./fetch-scorecard.mjs";
 
 const EXPECTED_SHA256 = fetcher.EXPECTED_SHA256 as Record<string, string>;
@@ -48,5 +49,26 @@ describe("fetch-scorecard checksum verification (§2)", () => {
     ]) {
       expect(EXPECTED_SHA256[tag]).toMatch(/^[0-9a-f]{64}$/);
     }
+  });
+});
+
+/** planning#1715: the adapter's empty-file-tree gate reads these lines, so a binary must carry them. */
+describe("fetch-scorecard: the messages the adapter relies on", () => {
+  const verify = fetcher.verifySkippedFilesMessages as (binary: Buffer) => void;
+
+  it("accepts a binary that contains both messages", () => {
+    expect(() =>
+      verify(Buffer.from("\0unable to get tarball %v. Skipping...\0unable to extract tarball %v.\0")),
+    ).not.toThrow();
+  });
+
+  it("refuses a binary that words one of them differently, and names it", () => {
+    expect(() => verify(Buffer.from("unable to get tarball\0could not unpack archive"))).toThrow(
+      /"unable to extract tarball"/,
+    );
+  });
+
+  it("holds the same list as the adapter", () => {
+    expect(fetcher.SKIPPED_FILES_MESSAGES).toEqual([...SKIPPED_FILES_MESSAGES]);
   });
 });

@@ -55,6 +55,44 @@ export class ScorecardNotCoveredError extends Error {
   }
 }
 
+/**
+ * Scorecard ran without the repository's files, so its numbers are not a measurement (planning#1715).
+ *
+ * When GitHub throttles the archive download (HTTP 429), Scorecard carries on over an EMPTY file
+ * tree: exit 0, complete JSON, plausible scores. "No binaries found" earns a 10, a licence that
+ * exists earns a 0. The JSON cannot tell the two cases apart; stderr can.
+ */
+export class ScorecardWithoutFilesError extends Error {
+  constructor(slug: string, line: string) {
+    super(`Scorecard ran without the files of ${slug}, so the result is discarded: ${line}`);
+    this.name = "ScorecardWithoutFilesError";
+  }
+}
+
+/**
+ * What Scorecard logs when it skips the files and carries on. Read in its source at v5.5.0
+ * (clients/githubrepo/tarball.go, `setup`): there are exactly two such places and each logs one of
+ * these lines. The one silent exception is a 400/404 on a repo named ".github".
+ *
+ * A version that words them differently would switch this gate off without a sound, so
+ * scripts/fetch-scorecard.mjs refuses a binary that does not contain both.
+ *
+ * Not used instead: a minimum number of file findings in the JSON. A real repo with no licence, no
+ * workflows and no policy looks the same there, and would be refused for being bare.
+ */
+export const SKIPPED_FILES_MESSAGES = [
+  "unable to get tarball",
+  "unable to extract tarball",
+] as const;
+
+function assertFilesWereRead(stderr: string | Buffer | undefined, slug: string): void {
+  const line = stderr
+    ?.toString()
+    .split("\n")
+    .find((l) => SKIPPED_FILES_MESSAGES.some((message) => l.includes(message)));
+  if (line) throw new ScorecardWithoutFilesError(slug, line.trim());
+}
+
 export type ScorecardSource = "fastpath" | "docker" | "binary";
 export type ScorecardRunner = "auto" | "fastpath" | "docker" | "binary";
 /** The on-demand runner "auto" falls back to when the fast-path 404s. */
@@ -117,21 +155,28 @@ function parseScorecardJson(stdout: string | undefined): ScorecardResult | null 
  *
  * A run that produces NO parseable Scorecard JSON (repo unreachable, invalid token, binary crash)
  * is a genuine failure and is re-thrown with a message clearer than the raw "Command failed: …".
+ *
+ * Both exits pass `assertFilesWereRead` first. It throws before the caller can store the report, so
+ * a run over an empty file tree neither reaches the page nor sits in the cache for 24 hours.
  */
 async function execScorecard(
   execFileImpl: typeof execFileAsync,
   cmd: string,
   args: string[],
   token: string,
+  slug: string,
 ): Promise<ScorecardResult> {
   const options = {
     maxBuffer: RUN_MAX_BUFFER,
     env: { ...process.env, GITHUB_AUTH_TOKEN: token },
   };
   try {
-    const { stdout } = await execFileImpl(cmd, args, options);
+    const { stdout, stderr } = await execFileImpl(cmd, args, options);
+    assertFilesWereRead(stderr, slug);
     return JSON.parse(stdout) as ScorecardResult;
   } catch (err) {
+    if (err instanceof ScorecardWithoutFilesError) throw err;
+    assertFilesWereRead((err as { stderr?: string | Buffer })?.stderr, slug);
     const stdout = (err as { stdout?: string | Buffer })?.stdout?.toString();
     const recovered = parseScorecardJson(stdout);
     if (recovered) return recovered; // partial-but-valid report (an errored check, exit != 0)
@@ -166,7 +211,7 @@ export async function runScorecardDocker(
     `--repo=github.com/${owner}/${repo}`,
     "--format=json",
   ];
-  return execScorecard(execFileImpl, "docker", args, token);
+  return execScorecard(execFileImpl, "docker", args, token, `${owner}/${repo}`);
 }
 
 /**
@@ -187,7 +232,7 @@ export async function runScorecardBinary(
     );
   }
   const args = [`--repo=github.com/${owner}/${repo}`, "--format=json"];
-  return execScorecard(execFileImpl, bin, args, token);
+  return execScorecard(execFileImpl, bin, args, token, `${owner}/${repo}`);
 }
 
 function runOnDemand(

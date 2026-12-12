@@ -76,6 +76,25 @@ export function verifyChecksum(buffer, tag, expected = EXPECTED_SHA256) {
   return got;
 }
 
+/**
+ * The two lines Scorecard logs when it carries on without the repository's files. The adapter
+ * (lib/adapters/scorecard-adapter.ts, SKIPPED_FILES_MESSAGES) discards a run that logs one of them;
+ * a test keeps both lists equal. A version that words them differently would switch that gate off
+ * silently, so such a binary fails the build (planning#1715).
+ */
+export const SKIPPED_FILES_MESSAGES = ["unable to get tarball", "unable to extract tarball"];
+
+export function verifySkippedFilesMessages(binary) {
+  const missing = SKIPPED_FILES_MESSAGES.filter((message) => !binary.includes(message));
+  if (missing.length > 0) {
+    throw new Error(
+      `This Scorecard binary does not contain ${missing.map((m) => `"${m}"`).join(" and ")}. ` +
+        `The adapter relies on these lines to discard a run without the repo's files. Read ` +
+        `clients/githubrepo/tarball.go at v${VERSION} and update SKIPPED_FILES_MESSAGES in both places.`,
+    );
+  }
+}
+
 export async function main() {
   if (existsSync(BIN_PATH) && existsSync(STAMP)) {
     const have = await readFile(STAMP, "utf8").catch(() => "");
@@ -104,6 +123,7 @@ export async function main() {
   // Extract just the `scorecard` binary (tar is present on macOS + Vercel's linux builders).
   await run("tar", ["-xzf", tgz, "-C", BIN_DIR, "scorecard"]);
   await rm(tgz, { force: true });
+  verifySkippedFilesMessages(await readFile(BIN_PATH));
   await chmod(BIN_PATH, 0o755);
   await writeFile(STAMP, TAG);
   console.log(`scorecard ${TAG} ready at ${BIN_PATH}`);
