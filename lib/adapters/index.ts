@@ -4,6 +4,7 @@ export {
   runScorecardBinary,
   getScorecard,
   ScorecardNotCoveredError,
+  ScorecardWithoutFilesError,
 } from "./scorecard-adapter";
 export type {
   ScorecardRunOptions,

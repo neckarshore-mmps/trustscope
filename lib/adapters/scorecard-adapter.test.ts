@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { AtCapacityError, ConcurrencyGate } from "@/lib/concurrency-gate";
+import { resolveReport } from "@/lib/resolve-report";
 import {
   getScorecard,
   ScorecardNotCoveredError,
+  ScorecardWithoutFilesError,
   fetchScorecardFastPath,
   runScorecardDocker,
   runScorecardBinary,
@@ -153,6 +155,72 @@ describe("scorecard exec: non-zero exit recovery", () => {
         execFileFn: rejectWith(JSON.stringify({ message: "boom" })) as never,
       }),
     ).rejects.toThrow(/Scorecard run failed/);
+  });
+});
+
+/**
+ * planning#1715: GitHub throttles the archive download, Scorecard skips the files and still returns
+ * complete, plausible JSON. That result must never count as a measurement.
+ */
+describe("scorecard exec: a run without the repository's files is discarded", () => {
+  const extract =
+    "2026/08/19 09:12:44 unable to extract tarball corrupted tarball: gzip.NewReader /tmp/repo1/githubrepo2.tar.gz gzip: invalid header. Skipping...";
+  const get =
+    "2026/08/19 09:12:44 unable to get tarball tarball not found: https://api.github.com/repos/o/r/tarball/. Skipping...";
+  const opts = (execFileFn: unknown) => ({ githubToken: "t", execFileFn: execFileFn as never });
+  const exit0 = (stderr: string | Buffer) =>
+    vi.fn(async () => ({ stdout: JSON.stringify(FAKE_RESULT), stderr }));
+
+  for (const [name, line] of [
+    ["extract", extract],
+    ["get", get],
+  ]) {
+    it(`exit 0 with complete JSON, "${name}" message: throws (binary and docker)`, async () => {
+      const stderr = `Starting [License]\n${line}\nFinished [License]\n`;
+      await expect(runScorecardBinary("o", "r", opts(exit0(stderr)))).rejects.toThrow(
+        ScorecardWithoutFilesError,
+      );
+      await expect(runScorecardDocker("o", "r", opts(exit0(stderr)))).rejects.toThrow(
+        ScorecardWithoutFilesError,
+      );
+    });
+  }
+
+  it("exit != 0 with recoverable JSON: throws instead of recovering", async () => {
+    const failing = vi.fn(async () => {
+      throw Object.assign(new Error("Command failed"), {
+        stdout: JSON.stringify(FAKE_RESULT),
+        stderr: Buffer.from(extract),
+        code: 1,
+      });
+    });
+    await expect(runScorecardBinary("o", "r", opts(failing))).rejects.toThrow(
+      ScorecardWithoutFilesError,
+    );
+  });
+
+  it("ordinary stderr output does not discard a good run", async () => {
+    const r = await runScorecardBinary("o", "r", opts(exit0("Starting [License]\nFinished [License]\n")));
+    expect(r.score).toBe(7);
+  });
+
+  it("nothing is stored, and the visitor gets the generic error without internals", async () => {
+    const put = vi.fn();
+    const outcome = await resolveReport(
+      { owner: "o", repo: "r" },
+      {
+        store: { getLatest: async () => null, put } as never,
+        inFlight: new Map(),
+        generateReport: async () => {
+          await runScorecardBinary("o", "r", opts(exit0(extract)));
+          /* Reached only if the gate lets the run through; then `put` is called and this is red. */
+          return { report: { repo: { commit: "abc" } }, scorecardSource: "binary" } as never;
+        },
+      },
+    );
+    expect(put).not.toHaveBeenCalled();
+    expect(outcome).toMatchObject({ kind: "error", title: "Couldn’t generate the report" });
+    expect(JSON.stringify(outcome)).not.toMatch(/tarball/);
   });
 });
 

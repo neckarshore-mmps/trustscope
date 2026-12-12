@@ -8,6 +8,13 @@ each release links the pull requests it contains.
 
 ## [Unreleased]
 
+### Fixed
+
+- **No more scores from a run that never saw the code.** When GitHub refused the
+  archive download, the scan carried on without the repository's files and returned
+  scores that looked normal but were wrong. Such a run is now discarded and not
+  stored; the page asks you to try again.
+
 ## [0.3.0] — 2026-07-14
 
 ### Added
