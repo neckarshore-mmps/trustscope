@@ -9,6 +9,8 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    // next-auth imports "next/server" without an extension; Node cannot resolve that, Vite can.
+    server: { deps: { inline: ["next-auth"] } },
     include: [
       "lib/**/*.test.ts",
       "app/**/*.test.ts",

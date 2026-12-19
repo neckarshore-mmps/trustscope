@@ -22,7 +22,9 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       ]
     : [],
   callbacks: {
-    // Persist the GitHub access token so the file-issue route can act AS the user.
+    // Persist the GitHub access token so the file-issue route can act AS the user. It stays in
+    // the encrypted cookie (read it with lib/github-token); there is deliberately no session
+    // callback, because whatever lands on the session is served to the browser.
     async jwt({ token, account }) {
       if (account?.access_token) token.accessToken = account.access_token;
       // Data minimization (Art. 5(1)(c) DSGVO): the ONLY thing TrustScope needs is the
@@ -34,10 +36,6 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       delete token.email;
       delete token.picture;
       return token;
-    },
-    async session({ session, token }) {
-      session.accessToken = token.accessToken;
-      return session;
     },
   },
 });
