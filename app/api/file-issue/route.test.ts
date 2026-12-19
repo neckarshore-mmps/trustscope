@@ -136,7 +136,9 @@ describe("POST /api/file-issue", () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
     for (const cookie of [
+      // A cookie issued under one name is worthless under the other, in both directions.
       await sessionCookie(NAMES[1], NAMES[0]),
+      await sessionCookie(NAMES[0], NAMES[1]),
       await sessionCookie(NAMES[1], NAMES[1], "another-secret"),
       `${NAMES[1]}=garbage`,
     ]) {
