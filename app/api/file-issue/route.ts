@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { auth, oauthConfigured } from "@/auth";
+import { oauthConfigured } from "@/auth";
+import { readGitHubToken } from "@/lib/github-token";
 import { parseRepoInput } from "@/lib/parse-repo-input";
 
 /**
@@ -19,9 +20,8 @@ export async function POST(request: Request) {
     );
   }
 
-  const session = await auth();
-  const token = session?.accessToken;
-  if (!session || !token) {
+  const token = await readGitHubToken(request);
+  if (!token) {
     const callbackUrl = request.headers.get("referer") ?? "/";
     return NextResponse.json(
       {
