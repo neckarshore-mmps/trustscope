@@ -63,12 +63,31 @@ jobs:
             marker="<!-- token-health:expiry:$name -->"
             if [ -z "$token" ]; then echo "$name: secret not set — skipping"; return 0; fi
             hdrs=$(curl -sS -I -H "Authorization: Bearer $token" https://api.github.com/ || true)
-            exp=$(printf '%s' "$hdrs" | bash scripts/token-health-issue.sh parse-expiry)
-            if [ -z "$exp" ]; then
-              echo "$name: no expiration header — skipping (token may not expire)"
-              bash scripts/token-health-issue.sh close-if-open "$marker" >/dev/null 2>&1 || true
-              return 0
-            fi
+            state=$(printf '%s' "$hdrs" | bash scripts/token-health-issue.sh token-state)
+            case "$state" in
+              expired)
+                {
+                  echo "\`$name\` is **expired or revoked**: GitHub answers 401. The nightly Scorecard contract test cannot run until it is replaced."
+                  echo
+                  echo '- Replace it: docs/e2e-contract-test.md, "one-time setup"'
+                  echo "- Run: $RUN_URL"
+                } > "$RUNNER_TEMP/expiry-$name.md"
+                if bash scripts/token-health-issue.sh open-or-update "$marker" "⚠️ E2E PAT expired: $name" "$RUNNER_TEMP/expiry-$name.md"; then
+                  echo "::warning::$name is expired or revoked — see the standing issue"
+                else
+                  echo "::warning::$name is expired or revoked, and the issue could not be opened"
+                fi
+                return 0 ;;
+              no-expiry)
+                echo "$name: ok — the token has no expiry date"
+                bash scripts/token-health-issue.sh close-if-open "$marker" >/dev/null 2>&1 || true
+                return 0 ;;
+              expires\ *) exp="${state#expires }" ;;
+              *)
+                # Not an answer about the token: say so and leave an open issue open.
+                echo "::warning::$name: GitHub gave no usable answer — not checked this run"
+                return 0 ;;
+            esac
             if ! days=$(bash scripts/token-health-issue.sh days-until "$exp"); then
               echo "$name: unparseable expiry '$exp' — skipping"; return 0
             fi
