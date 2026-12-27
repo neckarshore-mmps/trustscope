@@ -20,6 +20,14 @@
 #       Empty/unparseable input -> no output, exit 1 (caller treats as "unknown -> skip", never a crash).
 #   parse-expiry
 #       PURE. Read HTTP headers on stdin; print the `github-authentication-token-expiration` value (or nothing).
+#   token-state
+#       PURE. Read HTTP headers on stdin; print ONE of
+#         expired            GitHub answered 401: the token is expired or revoked
+#         expires <when>     the answer carries an expiry date
+#         no-expiry          200 without that header: the token does not expire
+#         unknown            anything else (no answer, 5xx, rate limit) — proves nothing either way
+#       An expired token carries NO expiry header. Read as "may not expire", that closed both warning
+#       issues on 2026-12-24, the day the tokens died (#148, #149).
 #   self-test
 #       PURE, no network. Exercises days-until + parse-expiry + the 14-day threshold. For local smoke.
 #
@@ -34,6 +42,9 @@
 set -uo pipefail
 
 LABEL="token-health"
+# Puts the issue into its owner's queue. #148 and #149 warned daily for three months in no queue at all,
+# and nobody read them. Best effort: the alert itself never depends on this label.
+ROUTE_LABEL="dispatch:linus"
 
 # ---- portable GNU date (native on the ubuntu runner; gdate via homebrew coreutils for local smoke) ----
 _gnu_date() {
@@ -58,8 +69,24 @@ parse_expiry_header() {
        }'
 }
 
+# token_state: see the header. The status is judged BEFORE the expiry header.
+token_state() {
+  local headers status expiry
+  headers=$(tr -d '\r')
+  status=$(awk 'toupper($1) ~ /^HTTP\// { s = $2 } END { print s }' <<<"$headers")
+  if [[ "$status" == "401" ]]; then echo "expired"; return 0; fi
+  if [[ "$status" != "200" ]]; then echo "unknown"; return 0; fi
+  expiry=$(parse_expiry_header <<<"$headers")
+  if [[ -n "$expiry" ]]; then echo "expires $expiry"; else echo "no-expiry"; fi
+}
+
 ensure_label() {
   gh label create "$LABEL" --color ededed --description "Token-health monitor alerts" 2>/dev/null || true
+}
+
+route_issue() {
+  gh label create "$ROUTE_LABEL" --color 5319e7 --description "Work order for Linus" >/dev/null 2>&1 || true
+  gh issue edit "$1" --add-label "$ROUTE_LABEL" >/dev/null 2>&1 || echo "::warning::issue $1: label $ROUTE_LABEL not set" >&2
 }
 
 # first OPEN issue whose body carries <marker>, else empty.
@@ -98,6 +125,7 @@ cmd_open_or_update() {
   if [[ -n "$existing" ]]; then existing_state=$(_issue_state "$existing") || return; fi
   if [[ -n "$existing" && "$existing_state" == "OPEN" ]]; then
     printf '%s\n' "$body" | gh issue comment "$existing" --body-file - || return
+    route_issue "$existing"
     echo "Updated open issue #$existing ($marker)"
     return 0
   fi
@@ -107,12 +135,16 @@ cmd_open_or_update() {
   if [[ -n "$closed" && "$closed_state" == "CLOSED" ]]; then
     gh issue reopen "$closed" >/dev/null || return
     printf '%s\n' "$body" | gh issue comment "$closed" --body-file - || return
+    route_issue "$closed"
     echo "Reopened issue #$closed ($marker)"
     return 0
   fi
 
   # create — embed the hidden marker so future runs can find THIS issue
-  printf '%s\n\n%s\n' "$body" "$marker" | gh issue create --title "$title" --label "$LABEL" --body-file - || return
+  local url
+  url=$(printf '%s\n\n%s\n' "$body" "$marker" | gh issue create --title "$title" --label "$LABEL" --body-file -) || return
+  echo "$url"
+  route_issue "$url"
   echo "Created issue ($marker)"
 }
 
@@ -164,9 +196,10 @@ main() {
     close-if-open)  cmd_close_if_open "$@" ;;
     days-until)     days_until "$@" ;;
     parse-expiry)   parse_expiry_header ;;
+    token-state)    token_state ;;
     self-test)      cmd_self_test ;;
     *)
-      echo "usage: $0 {open-or-update <marker> <title> <body-file> | close-if-open <marker> [comment] | days-until <when> | parse-expiry | self-test}" >&2
+      echo "usage: $0 {open-or-update <marker> <title> <body-file> | close-if-open <marker> [comment] | days-until <when> | parse-expiry | token-state | self-test}" >&2
       exit 2
       ;;
   esac
